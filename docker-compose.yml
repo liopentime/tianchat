@@ -1,0 +1,104 @@
+# TianChat Docker Compose - 仅后端服务
+# 适用于混合部署方案：Nginx托管前端静态文件 + Docker运行后端
+
+version: '3.8'
+
+services:
+  # ==================== MySQL 数据库 ====================
+  mysql:
+    image: mysql:8.0
+    container_name: tianchat-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-tianchat_root_pass_2024}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-tianchat}
+      MYSQL_USER: ${MYSQL_USER:-tianchat}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-tianchat_pass_2024}
+      TZ: Asia/Shanghai
+    # MySQL不暴露到主机，仅在Docker网络内部访问
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
+    command: --default-authentication-plugin=mysql_native_password --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-tianchat_root_pass_2024}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - tianchat-network
+
+  # ==================== Redis 缓存 ====================
+  redis:
+    image: redis:7-alpine
+    container_name: tianchat-redis
+    restart: unless-stopped
+    # Redis不暴露到主机，仅在Docker网络内部访问
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-redis_pass_2024}
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - tianchat-network
+
+  # ==================== 后端服务 ====================
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: tianchat-backend
+    restart: unless-stopped
+    # 后端暴露到主机的8001端口，供主机上的Nginx代理
+    ports:
+      - "8001:8001"
+    environment:
+      # JWT配置
+      SECRET_KEY: ${SECRET_KEY}
+      # 数据库配置
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: ${MYSQL_USER:-tianchat}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-tianchat_pass_2024}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-tianchat}
+      # Redis配置
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-redis_pass_2024}
+      REDIS_DB: 0
+      # CORS配置（使用实际域名）
+      CORS_ORIGINS: ${CORS_ORIGINS:-["https://yourdomain.com","https://www.yourdomain.com"]}
+      # Token配置
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+    volumes:
+      - backend_logs:/app/logs
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - tianchat-network
+
+# ==================== 数据卷 ====================
+volumes:
+  mysql_data:
+    driver: local
+  redis_data:
+    driver: local
+  backend_logs:
+    driver: local
+
+# ==================== 网络 ====================
+networks:
+  tianchat-network:
+    driver: bridge
